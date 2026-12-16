@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { supabase } from './supabase.js';
 import {
   Search, MapPin, Compass, Calendar, Clock, IndianRupee, Star, ShieldCheck, Plus, Trash2, Edit,
   ChevronRight, ChevronLeft, X, Heart, Send, CheckCircle, Sparkles, Globe, Camera, BookOpen,
@@ -100,8 +101,10 @@ const EMPTY_DEST = { title: "", tagline: "", category: "Mountains", region: "Nor
   description: "", bestTime: "", duration: "5 Days", estimatedCostINR: 20000, highlights: "" };
 /* ADMIN SETTINGS
    The admin panel opens only through the secret link:  your-site.com/#admin
-   Change your PIN here (maximum 6 characters). */
-const ADMIN_PIN = "312605";
+   With Supabase connected, admin signs in with an email + password (set in Supabase).
+   ADMIN_PIN below is used ONLY in offline/local mode (when Supabase keys are missing). */
+const ADMIN_PIN = "7890";
+const todayStr = () => new Date().toISOString().split('T')[0];
 
 const EMPTY_SLIDE = { title: "", subtitle: "", tag: "", location: "", destId: "", image: "" };
 const EMPTY_DIARY = { author: "Prishu", designation: "Lead Explorer & Creator", title: "", state: "Goa", content: "", image: "", pin: "7890" };
@@ -238,6 +241,47 @@ function useLS(key, init) {
   return [v, setV];
 }
 
+/* ---------------------- SUPABASE HELPERS ---------------------- */
+const cacheSet = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* storage full: ignore */ } };
+
+// Site content (destinations, diaries, slides, gallery): everyone reads it from Supabase,
+// only the admin can write it. Without Supabase keys it falls back to this browser's localStorage.
+function useCloud(key, init) {
+  const [v, setV] = useState(() => {
+    try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : init; } catch { return init; }
+  });
+  const ref = useRef(v);
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.from('site_content').select('value').eq('key', key).maybeSingle().then(({ data }) => {
+      if (data && data.value != null) { ref.current = data.value; setV(data.value); cacheSet(key, data.value); }
+    });
+  }, [key]);
+  const set = (next) => {
+    const val = typeof next === 'function' ? next(ref.current) : next;
+    ref.current = val; setV(val); cacheSet(key, val);
+    if (supabase) {
+      supabase.from('site_content').upsert({ key, value: val, updated_at: new Date().toISOString() }).then(({ error }) => {
+        if (error) alert("Could not save to the server. Please sign in as admin and try again.\n" + error.message);
+      });
+    }
+  };
+  return [v, set];
+}
+
+const BUCKET = 'media';
+async function uploadToCloud(blob, extHint) {
+  const sub = (blob.type || '').split('/')[1] || extHint || 'jpg';
+  const ext = sub.replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
+  const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: blob.type || undefined, cacheControl: '31536000' });
+  if (error) throw error;
+  return supabase.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+const mapInq = (r) => ({ id: r.id, name: r.name, email: r.email, message: r.message, date: r.date, reply: r.reply, repliedAt: r.replied_at, seen: r.seen });
+const mapMine = (r) => ({ id: r.id, message: r.message, date: r.date, reply: r.reply, repliedAt: r.replied_at, seen: r.seen });
+
 const Field = ({ label, children }) => (<div><label className={lbl}>{label}</label>{children}</div>);
 const SectionHead = ({ tag, title, sub }) => (
   <div className="text-center max-w-2xl mx-auto space-y-3">
@@ -249,11 +293,19 @@ const SectionHead = ({ tag, title, sub }) => (
 
 /* ----------------------------- APP ------------------------------ */
 export default function App() {
-  const [destinations, setDestinations] = useLS('prishu_destinations', INITIAL_DESTINATIONS);
-  const [diaries, setDiaries] = useLS('prishu_diaries', INITIAL_DIARIES);
-  const [heroSlides, setHeroSlides] = useLS('prishu_hero_slides', HERO_SLIDES);
-  const [mediaGallery, setMediaGallery] = useLS('prishu_media_gallery', INITIAL_MEDIA);
-  const [inquiries, setInquiries] = useLS('prishu_inquiries', INITIAL_INQUIRIES);
+  const [destinations, setDestinations] = useCloud('prishu_destinations', INITIAL_DESTINATIONS);
+  const [diaries, setDiaries] = useCloud('prishu_diaries', INITIAL_DIARIES);
+  const [heroSlides, setHeroSlides] = useCloud('prishu_hero_slides', HERO_SLIDES);
+  const [mediaGallery, setMediaGallery] = useCloud('prishu_media_gallery', INITIAL_MEDIA);
+
+  // Inquiries: Supabase table (cloud mode) or localStorage (offline mode)
+  const [localInq, setLocalInq] = useLS('prishu_inquiries', INITIAL_INQUIRIES);
+  const [cloudInq, setCloudInq] = useState([]);
+  const inquiries = supabase ? cloudInq : localInq;
+  const [mine, setMine] = useState([]);
+  const [reactions, setReactions] = useState([]);
+  const [likedIds, setLikedIds] = useLS('prishu_liked', []);
+  const [uploading, setUploading] = useState(0);
 
   const getPortal = () => (typeof window !== "undefined" && window.location.hash === "#admin" ? "admin" : "user");
   const [activePortal, setActivePortal] = useState(getPortal);
@@ -277,7 +329,11 @@ export default function App() {
   const [slideForm, setSlideForm] = useState(EMPTY_SLIDE);
   const [editingSlideId, setEditingSlideId] = useState(null);
 
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [session, setSession] = useState(null);
+  const [pinOk, setPinOk] = useState(false);
+  const isAdmin = supabase ? !!session : pinOk;
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPass, setAdminPass] = useState("");
   const [pinInput, setPinInput] = useState("");
   const [authError, setAuthError] = useState("");
 
@@ -291,8 +347,6 @@ export default function App() {
   // Diary form
   const [dForm, setDForm] = useState(EMPTY_DIARY);
   const setD = (k, v) => setDForm(f => ({ ...f, [k]: v }));
-  const [deleteDiaryId, setDeleteDiaryId] = useState(null);
-  const [deletePin, setDeletePin] = useState("");
 
   // Media admin
   const [mediaQueue, setMediaQueue] = useState([]);
@@ -370,14 +424,35 @@ export default function App() {
     if (window.confirm("Reset all slides to the default set?")) { setHeroSlides(HERO_SLIDES); setCurrentSlide(0); }
   };
 
-  // Photos crop modal se guzarti hain, videos seedhe add hoti hain
+  // Photos go through the crop window first. With Supabase connected, every file is uploaded
+  // to cloud storage and only its public URL is saved (so visitors see it too).
   const pickFiles = (files, aspect, onItem) => {
     Array.from(files).forEach(file => {
+      const isVideo = file.type.startsWith("video");
+      const uploadAndDeliver = async (blob, type) => {
+        setUploading(n => n + 1);
+        try {
+          const url = await uploadToCloud(blob, type === "video" ? "mp4" : "jpg");
+          onItem({ url, name: file.name, type });
+        } catch (err) {
+          alert("Upload failed: " + (err.message || err) + "\nVideos must be under 50 MB. Make sure you are signed in as admin.");
+        } finally { setUploading(n => n - 1); }
+      };
+
+      if (supabase && isVideo) { uploadAndDeliver(file, "video"); return; }
+
       const r = new FileReader();
       r.onload = ev => {
         const url = ev.target.result;
-        if (file.type.startsWith("video")) { onItem({ url, name: file.name, type: "video" }); return; }
-        setCropQueue(q => [...q, { id: Date.now() + Math.random(), src: url, aspect, onDone: (out) => onItem({ url: out, name: file.name, type: "image" }) }]);
+        if (isVideo) { onItem({ url, name: file.name, type: "video" }); return; }
+        setCropQueue(q => [...q, {
+          id: Date.now() + Math.random(), src: url, aspect,
+          onDone: async (out) => {
+            if (!supabase) { onItem({ url: out, name: file.name, type: "image" }); return; }
+            const blob = await (await fetch(out)).blob();
+            uploadAndDeliver(blob, "image");
+          }
+        }]);
       };
       r.readAsDataURL(file);
     });
@@ -394,11 +469,48 @@ export default function App() {
   });
 
   /* ---------- Admin auth ---------- */
-  const handleAdminLogin = (e) => {
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, sess) => setSession(sess));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  const handleAdminLogin = async (e) => {
     e.preventDefault();
-    if (pinInput === ADMIN_PIN) { setIsAdmin(true); setAuthError(""); setPinInput(""); }
+    if (supabase) {
+      const { error } = await supabase.auth.signInWithPassword({ email: adminEmail.trim(), password: adminPass });
+      if (error) setAuthError("Incorrect email or password."); else { setAuthError(""); setAdminPass(""); }
+      return;
+    }
+    if (pinInput === ADMIN_PIN) { setPinOk(true); setAuthError(""); setPinInput(""); }
     else setAuthError("Incorrect PIN!");
   };
+  const handleLogout = async () => {
+    if (supabase) await supabase.auth.signOut();
+    setPinOk(false); leaveAdmin();
+  };
+
+  /* ---------- Cloud data loading ---------- */
+  const loadInquiries = async () => {
+    if (!supabase || !session) return;
+    const { data } = await supabase.from('inquiries').select('*').order('id', { ascending: false });
+    setCloudInq((data || []).map(mapInq));
+  };
+  useEffect(() => { loadInquiries(); }, [session]); // eslint-disable-line
+
+  const refreshMine = async (email) => {
+    if (!supabase || !email) return;
+    const { data } = await supabase.rpc('my_inquiries', { p_email: email });
+    setMine((data || []).map(mapMine));
+  };
+  useEffect(() => { refreshMine(myEmail); }, [myEmail]); // eslint-disable-line
+  useEffect(() => { if (userTab === "contact") refreshMine(myEmail); }, [userTab]); // eslint-disable-line
+
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.from('diary_reactions').select('*').order('id').then(({ data }) => setReactions(data || []));
+  }, []);
 
   /* ---------- Destinations ---------- */
   const addGalleryUrl = () => {
@@ -464,18 +576,36 @@ export default function App() {
     alert("Travel diary entry published successfully!");
   };
 
-  const handleDeleteDiary = (id, correctPin) => {
-    if (deletePin === correctPin || deletePin === ADMIN_PIN) {
-      setDiaries(diaries.filter(d => d.id !== id));
-      setDeleteDiaryId(null); setDeletePin("");
-    } else alert("Incorrect PIN entered!");
+  const handleDeleteDiary = async (id) => {
+    if (!window.confirm("Are you sure you want to delete this diary entry?")) return;
+    setDiaries(diaries.filter(d => d.id !== id));
+    if (supabase) await supabase.from('diary_reactions').delete().eq('diary_id', id);
   };
 
-  const likeDiary = (id) => setDiaries(diaries.map(d => d.id === id ? { ...d, likes: (d.likes || 0) + 1 } : d));
-  const addComment = (id) => {
-    if (!commentText.trim()) return;
-    setDiaries(diaries.map(d => d.id === id ? { ...d, comments: [...(d.comments || []), commentText] } : d));
+  // Likes and comments are visible to everyone and stored in their own table
+  const diariesView = diaries.map(d => {
+    const rx = reactions.filter(r => String(r.diary_id) === String(d.id));
+    return {
+      ...d,
+      likes: (d.likes || 0) + rx.filter(r => r.kind === 'like').length,
+      comments: [...(d.comments || []), ...rx.filter(r => r.kind === 'comment').map(r => r.body)]
+    };
+  });
+
+  const likeDiary = async (id) => {
+    if (likedIds.includes(id)) return;
+    setLikedIds([...likedIds, id]);
+    if (!supabase) { setDiaries(diaries.map(d => d.id === id ? { ...d, likes: (d.likes || 0) + 1 } : d)); return; }
+    const { data, error } = await supabase.from('diary_reactions').insert({ diary_id: id, kind: 'like' }).select().single();
+    if (!error && data) setReactions(rx => [...rx, data]);
+  };
+  const addComment = async (id) => {
+    const body = commentText.trim().slice(0, 300);
+    if (!body) return;
     setCommentText("");
+    if (!supabase) { setDiaries(diaries.map(d => d.id === id ? { ...d, comments: [...(d.comments || []), body] } : d)); return; }
+    const { data, error } = await supabase.from('diary_reactions').insert({ diary_id: id, kind: 'comment', body }).select().single();
+    if (!error && data) setReactions(rx => [...rx, data]);
   };
 
   /* ---------- Media gallery ---------- */
@@ -510,36 +640,67 @@ export default function App() {
   };
 
   /* ---------- Contact / newsletter ---------- */
-  const handleContactSubmit = (e) => {
+  const addInquiry = async ({ name, email, message }) => {
+    if (supabase) {
+      const { error } = await supabase.from('inquiries').insert({ name, email, message, date: todayStr() });
+      if (error) { alert("Sorry, your message could not be sent. Please try again."); return false; }
+      return true;
+    }
+    setLocalInq([{ id: Date.now(), name, email, message, date: todayStr() }, ...localInq]);
+    return true;
+  };
+  const handleContactSubmit = async (e) => {
     e.preventDefault();
     if (!contact.name || !contact.email || !contact.msg) return;
-    setInquiries([{ id: Date.now(), name: contact.name, email: contact.email, message: contact.msg, date: new Date().toISOString().split('T')[0] }, ...inquiries]);
-    setMyEmail(contact.email.trim());
+    const email = contact.email.trim();
+    const ok = await addInquiry({ name: contact.name, email, message: contact.msg });
+    if (!ok) return;
+    setMyEmail(email);
+    refreshMine(email);
     setContact({ name: "", email: "", msg: "" });
     setContactSuccess(true);
     setTimeout(() => setContactSuccess(false), 5000);
   };
-  const handleSubscribe = (e) => {
+  const handleSubscribe = async (e) => {
     e.preventDefault();
     if (!newsEmail) return;
-    setInquiries([{ id: Date.now(), name: "Newsletter Subscriber", email: newsEmail, message: "Please add me to the travel newsletter.", date: new Date().toISOString().split('T')[0] }, ...inquiries]);
+    const ok = await addInquiry({ name: "Newsletter Subscriber", email: newsEmail.trim(), message: "Please add me to the travel newsletter." });
+    if (!ok) return;
     setNewsEmail(""); setSubscribed(true);
     setTimeout(() => setSubscribed(false), 4000);
   };
 
-  /* ---------- Inquiry replies ---------- */
-  const sendReply = (id, text) => {
+  /* ---------- Inquiry replies (admin) ---------- */
+  const sendReply = async (id, text) => {
     if (!text.trim()) { alert("Please write a reply first!"); return; }
-    setInquiries(prev => prev.map(q => q.id === id ? { ...q, reply: text.trim(), repliedAt: new Date().toISOString().split('T')[0], seen: false } : q));
+    const patch = { reply: text.trim(), repliedAt: todayStr(), seen: false };
+    if (supabase) {
+      const { error } = await supabase.from('inquiries').update({ reply: patch.reply, replied_at: patch.repliedAt, seen: false }).eq('id', id);
+      if (error) { alert("Could not save the reply: " + error.message); return; }
+      setCloudInq(prev => prev.map(q => q.id === id ? { ...q, ...patch } : q));
+    } else {
+      setLocalInq(prev => prev.map(q => q.id === id ? { ...q, ...patch } : q));
+    }
     setReplyDrafts(d => { const n = { ...d }; delete n[id]; return n; });
     alert("Reply saved! The user with this email will see a notification pop-up on the site.");
   };
-  const deleteInquiry = (id) => { if (window.confirm("Are you sure you want to delete this inquiry?")) setInquiries(inquiries.filter(q => q.id !== id)); };
+  const deleteInquiry = async (id) => {
+    if (!window.confirm("Are you sure you want to delete this inquiry?")) return;
+    if (supabase) {
+      const { error } = await supabase.from('inquiries').delete().eq('id', id);
+      if (error) { alert("Could not delete: " + error.message); return; }
+      setCloudInq(prev => prev.filter(q => q.id !== id));
+    } else setLocalInq(prev => prev.filter(q => q.id !== id));
+  };
 
+  /* ---------- Visitor side: my inquiries & reply notifications ---------- */
   const emailKey = (myEmail || "").trim().toLowerCase();
-  const myInquiries = emailKey ? inquiries.filter(q => (q.email || "").toLowerCase() === emailKey) : [];
+  const myInquiries = supabase ? mine : (emailKey ? localInq.filter(q => (q.email || "").toLowerCase() === emailKey) : []);
   const unseenReplies = myInquiries.filter(q => q.reply && !q.seen);
-  const markRepliesSeen = () => setInquiries(inquiries.map(q => unseenReplies.some(u => u.id === q.id) ? { ...q, seen: true } : q));
+  const markRepliesSeen = async () => {
+    if (supabase) { await supabase.rpc('mark_seen', { p_email: myEmail }); refreshMine(myEmail); return; }
+    setLocalInq(localInq.map(q => unseenReplies.some(u => u.id === q.id) ? { ...q, seen: true } : q));
+  };
 
   /* ---------- Budget ---------- */
   const mult = travelStyle === 'Budget' ? 0.7 : travelStyle === 'Luxury' ? 1.8 : 1.0;
@@ -560,7 +721,7 @@ export default function App() {
             <button onClick={leaveAdmin} className="px-3 py-1 rounded-lg font-bold transition flex items-center gap-1.5 bg-slate-800 text-slate-300 hover:bg-slate-700">
               <Globe className="w-3.5 h-3.5" /> View Website
             </button>
-            <button onClick={() => { setIsAdmin(false); leaveAdmin(); }} className="px-3 py-1 rounded-lg font-bold transition flex items-center gap-1.5 bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20">
+            <button onClick={handleLogout} className="px-3 py-1 rounded-lg font-bold transition flex items-center gap-1.5 bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20">
               <ShieldCheck className="w-3.5 h-3.5" /> Logout
             </button>
           </div>
@@ -820,7 +981,7 @@ export default function App() {
                   <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
                     <SectionHead tag="Explorer Logs" title="Prishu's Travel Diaries" sub="Personal stories, beautiful captures, and hidden gems across Indian states." />
                     <div className="space-y-8">
-                      {diaries.map(d => (
+                      {diariesView.map(d => (
                         <div key={d.id} className={`${card} overflow-hidden shadow-xl p-6 sm:p-8 space-y-6`}>
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
                             <div className="flex items-center space-x-3">
@@ -986,12 +1147,19 @@ export default function App() {
                 <div className="text-center space-y-2">
                   <div className="w-14 h-14 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center mx-auto mb-2"><ShieldCheck className="w-7 h-7" /></div>
                   <h2 className="text-2xl font-black text-white">Admin Authentication</h2>
-                  <p className="text-xs text-slate-400">Enter Admin PIN to manage destinations, diaries, media and inquiries</p>
+                  <p className="text-xs text-slate-400">{supabase ? "Sign in with your admin email and password to manage the site." : "Enter the admin PIN to manage destinations, diaries, media and inquiries."}</p>
                 </div>
                 {authError && <div className="bg-rose-500/10 border border-rose-500/20 text-rose-400 p-3 rounded-xl text-xs font-semibold text-center">{authError}</div>}
                 <form onSubmit={handleAdminLogin} className="space-y-4">
-                  <input type="password" maxLength="6" placeholder="Enter Admin PIN" value={pinInput} onChange={(e) => setPinInput(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 text-center tracking-widest text-lg text-white focus:outline-none focus:border-amber-500" />
+                  {supabase ? (
+                    <>
+                      <input type="email" required placeholder="Admin email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} className={inp} />
+                      <input type="password" required placeholder="Password" value={adminPass} onChange={(e) => setAdminPass(e.target.value)} className={inp} />
+                    </>
+                  ) : (
+                    <input type="password" maxLength="6" placeholder="Enter Admin PIN" value={pinInput} onChange={(e) => setPinInput(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 text-center tracking-widest text-lg text-white focus:outline-none focus:border-amber-500" />
+                  )}
                   <button type="submit" className={`w-full ${btnP} py-3.5 rounded-2xl`}>Authenticate Admin</button>
                 </form>
               </div>
@@ -1113,15 +1281,7 @@ export default function App() {
                       {diaries.map(d => (
                         <div key={d.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                           <div><h4 className="font-bold text-white">{d.title}</h4><p className="text-xs text-amber-400">{d.state} • By {d.author} • {d.date}</p></div>
-                          {deleteDiaryId === d.id ? (
-                            <div className="flex items-center gap-2">
-                              <input type="password" placeholder="PIN" value={deletePin} onChange={(e) => setDeletePin(e.target.value)} className="w-20 bg-slate-950 border border-slate-800 px-2 py-1.5 rounded-lg text-xs text-white" />
-                              <button onClick={() => handleDeleteDiary(d.id, d.pin)} className="bg-rose-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold">Confirm</button>
-                              <button onClick={() => setDeleteDiaryId(null)} className="bg-slate-800 text-slate-300 px-2 py-1.5 rounded-lg text-xs">Cancel</button>
-                            </div>
-                          ) : (
-                            <button onClick={() => setDeleteDiaryId(d.id)} className={`${btnD} px-3 py-1.5 rounded-xl text-xs flex items-center gap-1`}><Trash2 className="w-3.5 h-3.5" /> Delete Entry</button>
-                          )}
+                          <button onClick={() => handleDeleteDiary(d.id)} className={`${btnD} px-3 py-1.5 rounded-xl text-xs flex items-center gap-1`}><Trash2 className="w-3.5 h-3.5" /> Delete Entry</button>
                         </div>
                       ))}
                     </div>
@@ -1411,6 +1571,13 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {/* Upload progress */}
+      {uploading > 0 && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] bg-slate-900 border border-amber-500/40 text-amber-300 text-sm font-semibold px-5 py-3 rounded-full shadow-2xl flex items-center gap-3">
+          <span className="w-4 h-4 border-2 border-amber-400 border-t-transparent rounded-full animate-spin"></span> Uploading {uploading} file{uploading > 1 ? "s" : ""}...
+        </div>
+      )}
 
       {/* Photo crop modal */}
       {cropQueue[0] && (
