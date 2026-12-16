@@ -1117,7 +1117,6 @@ export default function App() {
                         <input type="email" required placeholder="Enter your email to check replies" value={checkEmail} onChange={(e) => setCheckEmail(e.target.value)} className={`flex-1 ${inp}`} />
                         <button type="submit" className={`${btnP} px-6 py-3 rounded-2xl text-sm`}>Check Replies</button>
                       </form>
-                      {myEmail && <p className="text-xs text-slate-400">Showing inquiries for: <span className="text-amber-400 font-semibold">{myEmail}</span></p>}
                       <div className="space-y-4">
                         {myEmail && myInquiries.length === 0 && <p className="text-sm text-slate-500 italic">No inquiries found for this email.</p>}
                         {myInquiries.map(q => (
@@ -1595,7 +1594,7 @@ export default function App() {
               <div className="w-12 h-12 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-2xl">🔔</div>
               <div>
                 <h3 className="text-xl font-black text-white">You have a reply!</h3>
-                <p className="text-xs text-slate-400">{unseenReplies.length} new repl{unseenReplies.length > 1 ? "ies" : "y"} • {myEmail}</p>
+                <p className="text-xs text-slate-400">{unseenReplies.length} new repl{unseenReplies.length > 1 ? "ies" : "y"}</p>
               </div>
             </div>
             <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2 max-h-60 overflow-y-auto">
@@ -1624,3 +1623,5 @@ export default function App() {
     </div>
   );
 }
+
+export default App;
