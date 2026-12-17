@@ -104,7 +104,13 @@ const EMPTY_DEST = { title: "", tagline: "", category: "Mountains", region: "Nor
    With Supabase connected, admin signs in with an email + password (set in Supabase).
    ADMIN_PIN below is used ONLY in offline/local mode (when Supabase keys are missing). */
 const ADMIN_PIN = "7890";
-const todayStr = () => new Date().toISOString().split('T')[0];
+/* SOCIAL LINKS (footer icons)
+   Paste your own links between the quotes. Icons with an empty link are hidden. */
+const SOCIAL_LINKS = {
+  youtube: "https://www.youtube.com/@WanderWithPrishu",    // e.g. "https://www.youtube.com/@yourchannel"
+  instagram: "https://www.instagram.com/WanderWithPrishu", //Pass :- WanderWithPrishu
+  //  // e.g. "https://www.instagram.com/yourname"
+};
 
 const EMPTY_SLIDE = { title: "", subtitle: "", tag: "", location: "", destId: "", image: "" };
 const EMPTY_DIARY = { author: "Prishu", designation: "Lead Explorer & Creator", title: "", state: "Goa", content: "", image: "", pin: "7890" };
@@ -119,12 +125,37 @@ const btnS = "bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold trans
 const btnD = "bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 font-semibold transition";
 const badge = "bg-amber-500/10 text-amber-400 text-xs font-bold px-3 py-1 rounded-full border border-amber-500/20 uppercase tracking-widest";
 
-const isVideoUrl = (url = "") => /^data:video/i.test(url) || /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
+// Supports youtube.com/watch, youtu.be, /shorts/, /embed/ and /live/ links
+const ytId = (url = "") => {
+  const m = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/))([\w-]{11})/i);
+  return m ? m[1] : null;
+};
+const isVideoUrl = (url = "") => !!ytId(url) || /^data:video/i.test(url) || /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
 
-const MediaView = ({ url, className = "", onClick }) =>
-  isVideoUrl(url)
+const MediaView = ({ url, className = "", onClick }) => {
+  const yt = ytId(url);
+  if (yt) {
+    // Thumbnail (with play button) inside grids; full YouTube player in the lightbox / previews
+    if (onClick) {
+      return (
+        <div className="relative w-full h-full cursor-pointer" onClick={onClick}>
+          <img src={`https://img.youtube.com/vi/${yt}/hqdefault.jpg`} alt="YouTube video" className={className} />
+          <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <span className="w-14 h-14 rounded-full bg-red-600/90 flex items-center justify-center shadow-xl"><span className="ml-1 border-y-[9px] border-y-transparent border-l-[15px] border-l-white"></span></span>
+          </span>
+        </div>
+      );
+    }
+    return (
+      <iframe src={`https://www.youtube.com/embed/${yt}`} title="YouTube video" className={className}
+        style={{ aspectRatio: "16 / 9", width: className.includes("max-w-full") ? "min(90vw, 900px)" : undefined }}
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />
+    );
+  }
+  return isVideoUrl(url)
     ? <video src={url} controls className={className} />
     : <img src={url} alt="media" className={className} onClick={onClick} />;
+};
 
 const readFiles = (files, cb) => {
   Array.from(files).forEach(file => {
@@ -1510,8 +1541,9 @@ export default function App() {
               </div>
               <p className="text-slate-400 text-sm leading-relaxed">Exploring every corner of Incredible India, one story at a time. From snowy Himalayan passes to sun-kissed beaches.</p>
               <div className="flex items-center gap-3">
-                {[Instagram, Youtube, Facebook, Twitter].map((Ic, i) => (
-                  <a key={i} href="#" onClick={(e) => e.preventDefault()}
+                {[[Youtube, SOCIAL_LINKS.youtube, "YouTube"], [Instagram, SOCIAL_LINKS.instagram, "Instagram"], [Facebook, SOCIAL_LINKS.facebook, "Facebook"], [Twitter, SOCIAL_LINKS.twitter, "Twitter"]]
+                  .filter(([, url]) => url).map(([Ic, url, name]) => (
+                  <a key={name} href={url} target="_blank" rel="noopener noreferrer" aria-label={name}
                     className="w-10 h-10 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-300 hover:text-slate-950 hover:bg-amber-500 hover:border-amber-500 hover:-translate-y-1 transition duration-300">
                     <Ic className="w-4 h-4" />
                   </a>
@@ -1623,5 +1655,3 @@ export default function App() {
     </div>
   );
 }
-
-export default App;
